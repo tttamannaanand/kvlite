@@ -274,4 +274,47 @@ mod tests {
             assert!(decode(&bytes[..cut]).is_err());
         }
     }
+    #[test]
+    fn unknown_tags_and_bad_utf8_are_rejected() {
+        // Unknown message tag after the from/to header.
+        let mut b = Vec::new();
+        put_u64(&mut b, 1);
+        put_u64(&mut b, 2);
+        b.push(9);
+        let err = decode(&b).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // Unknown op tag inside a log entry.
+        let mut b = Vec::new();
+        put_u64(&mut b, 1);
+        b.push(7);
+        let err = get_entry(&mut Reader::new(&b)).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        // A string whose bytes are not valid UTF-8.
+        let mut b = Vec::new();
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&[0xff, 0xfe]);
+        let err = Reader::new(&b).str().unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn frames_round_trip_and_oversized_lengths_are_refused() {
+        let mut stream = Vec::new();
+        write_frame(&mut stream, b"hello").unwrap();
+        write_frame(&mut stream, b"").unwrap();
+        let mut r = &stream[..];
+        assert_eq!(read_frame(&mut r).unwrap(), b"hello");
+        assert_eq!(read_frame(&mut r).unwrap(), b"");
+        assert_eq!(
+            read_frame(&mut r).unwrap_err().kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+
+        // A corrupt length prefix must not trigger a huge allocation.
+        let huge = ((64u32 << 20) + 1).to_le_bytes();
+        let err = read_frame(&mut &huge[..]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
 }
