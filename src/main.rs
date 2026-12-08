@@ -34,33 +34,45 @@ fn main() -> ExitCode {
 
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
-        match arg.as_str() {
-            "--addr" => addr = args.next().unwrap_or_default(),
-            "--wal" => wal = args.next().unwrap_or_default(),
-            "--sync" => {
-                durability = match args.next().as_deref() {
-                    Some("group") => Durability::Group,
-                    Some("each") => Durability::EachWrite,
-                    Some("none") => Durability::None,
-                    _ => {
-                        eprintln!("--sync takes group, each or none\n\n{USAGE}");
-                        return ExitCode::FAILURE;
-                    }
-                }
+        // Every flag below except --cluster and --help needs a value after it.
+        let mut value = || match args.next() {
+            Some(v) if !v.starts_with("--") => Ok(v),
+            _ => Err(format!("{arg} needs a value")),
+        };
+        let parsed: Result<(), String> = match arg.as_str() {
+            "--addr" => value().map(|v| addr = v),
+            "--wal" => value().map(|v| wal = v),
+            "--sync" => value().and_then(|v| {
+                durability = match v.as_str() {
+                    "group" => Durability::Group,
+                    "each" => Durability::EachWrite,
+                    "none" => Durability::None,
+                    _ => return Err("--sync takes group, each or none".into()),
+                };
+                Ok(())
+            }),
+            "--cluster" => {
+                cluster = true;
+                Ok(())
             }
-            "--cluster" => cluster = true,
-            "--id" => id = args.next().and_then(|v| v.parse().ok()).unwrap_or(0),
-            "--peers" => peers = args.next().unwrap_or_default(),
-            "--clients" => clients = args.next().unwrap_or_default(),
-            "--data" => data = args.next().unwrap_or_default(),
+            "--id" => value().and_then(|v| {
+                id = v
+                    .parse()
+                    .map_err(|_| format!("--id must be a whole number, got '{v}'"))?;
+                Ok(())
+            }),
+            "--peers" => value().map(|v| peers = v),
+            "--clients" => value().map(|v| clients = v),
+            "--data" => value().map(|v| data = v),
             "-h" | "--help" => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
             }
-            other => {
-                eprintln!("unknown argument '{other}'\n\n{USAGE}");
-                return ExitCode::FAILURE;
-            }
+            other => Err(format!("unknown argument '{other}'")),
+        };
+        if let Err(msg) = parsed {
+            eprintln!("{msg}\n\n{USAGE}");
+            return ExitCode::FAILURE;
         }
     }
 
