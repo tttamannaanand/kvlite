@@ -216,6 +216,35 @@ mod tests {
     }
 
     #[test]
+    fn writes_after_a_torn_tail_survive_the_next_restart() {
+        let p = tmp("torn-then-write");
+        {
+            let s = Store::open(&p, Durability::Group).unwrap();
+            s.set("a".into(), "1".into()).unwrap();
+            s.set("b".into(), "a value long enough to tear".into())
+                .unwrap();
+        }
+        // Simulate a crash halfway through writing the last record.
+        let len = fs::metadata(&p).unwrap().len();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_len(len - 5)
+            .unwrap();
+        {
+            let s = Store::open(&p, Durability::Group).unwrap();
+            assert_eq!(s.get("b"), None);
+            s.set("c".into(), "3".into()).unwrap();
+        }
+        // The new write must not land behind the torn bytes.
+        let s = Store::open(&p, Durability::Group).unwrap();
+        assert_eq!(s.get("a").as_deref(), Some("1"));
+        assert_eq!(s.get("c").as_deref(), Some("3"));
+        assert_eq!(s.len(), 2);
+    }
+
+    #[test]
     fn deleting_a_missing_key_writes_nothing() {
         let p = tmp("del-missing");
         let s = Store::open(&p, Durability::Group).unwrap();

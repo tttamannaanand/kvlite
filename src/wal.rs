@@ -3,7 +3,7 @@
 //! Record layout (little-endian):
 //!   op: u8 | key_len: u32 | key | val_len: u32 | val
 //! `val_len`/`val` are present only for SET. A truncated record at the tail
-//! (e.g. from a crash mid-write) is ignored on replay.
+//! (e.g. from a crash mid-write) is dropped on replay and cut off the file.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -48,16 +48,21 @@ impl Wal {
         self.file.try_clone()
     }
 
-    /// Replays the log into a map. Stops cleanly at a truncated tail.
+    /// Replays the log into a map. A truncated tail (from a crash mid-write)
+    /// is cut off the file, so later appends start right after the last
+    /// complete record instead of behind the torn bytes.
     pub fn replay(path: impl AsRef<Path>) -> io::Result<HashMap<String, String>> {
         let mut map = HashMap::new();
-        let file = match File::open(path) {
+        let file = match OpenOptions::new().read(true).write(true).open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(map),
             Err(e) => return Err(e),
         };
-        let mut r = BufReader::new(file);
+        let file_len = file.metadata()?.len();
+        let mut valid_len = 0u64;
+        let mut r = BufReader::new(&file);
         while let Some(rec) = decode(&mut r)? {
+            valid_len += encoded_len(&rec);
             match rec {
                 Record::Set(k, v) => {
                     map.insert(k, v);
@@ -66,6 +71,10 @@ impl Wal {
                     map.remove(&k);
                 }
             }
+        }
+        if valid_len < file_len {
+            file.set_len(valid_len)?;
+            file.sync_all()?;
         }
         Ok(map)
     }
@@ -105,6 +114,15 @@ fn encode(rec: &Record, buf: &mut Vec<u8>) {
             buf.push(OP_DEL);
             put(buf, k);
         }
+    }
+}
+
+/// Bytes `encode` writes for `rec`.
+fn encoded_len(rec: &Record) -> u64 {
+    let field = |s: &str| 4 + s.len() as u64;
+    match rec {
+        Record::Set(k, v) => 1 + field(k) + field(v),
+        Record::Del(k) => 1 + field(k),
     }
 }
 
@@ -189,6 +207,10 @@ mod tests {
         let map = Wal::replay(&p).unwrap();
         assert_eq!(map.len(), 1);
         assert_eq!(map["k"], "v");
+        // The torn bytes are cut off, leaving just the first record.
+        let mut first = Vec::new();
+        encode(&Record::Set("k".into(), "v".into()), &mut first);
+        assert_eq!(fs::metadata(&p).unwrap().len(), first.len() as u64);
     }
 
     #[test]
